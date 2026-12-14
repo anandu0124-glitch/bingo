@@ -15,7 +15,7 @@
   <!-- HOME -->
   <main id="home" class="screen">
     <div class="logo"><span>B</span><span>I</span><span>N</span><span>G</span><span>O</span></div>
-    <p class="tagline">Real-time multiplayer bingo. Play with friends, anywhere.</p>
+    <p class="tagline">Turn-based multiplayer bingo with numbers 1–25. Play with friends, anywhere.</p>
 
     <div class="panel home-panel">
       <label for="name">Your name</label>
@@ -35,10 +35,10 @@
     <details class="panel how">
       <summary>How to play</summary>
       <ul>
-        <li>Everyone gets a 5×5 card. Columns: <b>B</b> 1–15, <b>I</b> 16–30, <b>N</b> 31–45, <b>G</b> 46–60, <b>O</b> 61–75. The centre is a free space.</li>
-        <li>Numbers are drawn at random. Tap a number on your card to daub it (or turn on auto-daub).</li>
-        <li>Complete the announced pattern first, then hit <b>BINGO!</b></li>
-        <li>The server verifies your card. A false call gets a short cooldown. Bingos on the same call are a tie.</li>
+        <li>Everyone gets a 5×5 card filled with the numbers <b>1–25</b> in a random order.</li>
+        <li>Players take <b>turns</b>: on your turn, call <b>one</b> number by tapping it. Everyone daubs it on their card (or turn on auto-daub).</li>
+        <li>Complete lines (rows, columns or diagonals). Each finished line lights up a letter of <b>B-I-N-G-O</b>.</li>
+        <li>With 5 lines done, hit <b>BINGO!</b> The server verifies your card. Bingos on the same call are a tie.</li>
       </ul>
     </details>
   </main>
@@ -63,18 +63,21 @@
       <div class="panel">
         <h2>Game settings</h2>
         <div class="row">
-          <label for="sel-pattern">Winning pattern</label>
-          <select id="sel-pattern"></select>
+          <label for="sel-lines">Lines needed to win</label>
+          <select id="sel-lines">
+            <option value="1">1 line</option>
+            <option value="2">2 lines</option>
+            <option value="3">3 lines</option>
+            <option value="4">4 lines</option>
+            <option value="5">5 lines (B-I-N-G-O)</option>
+          </select>
         </div>
-        <div class="pattern-preview" id="lobby-preview"></div>
         <div class="row">
-          <label for="sel-interval">Calling speed</label>
-          <select id="sel-interval">
-            <option value="0">Manual (host taps)</option>
-            <option value="4">Fast – every 4s</option>
-            <option value="6">Normal – every 6s</option>
-            <option value="8">Relaxed – every 8s</option>
-            <option value="12">Slow – every 12s</option>
+          <label for="sel-turn">Time per turn</label>
+          <select id="sel-turn">
+            <option value="15">15 seconds</option>
+            <option value="30">30 seconds</option>
+            <option value="60">60 seconds</option>
           </select>
         </div>
         <div class="row">
@@ -106,26 +109,17 @@
         <div class="ball-wrap">
           <div id="ball" class="ball idle"><small></small><b>–</b></div>
           <div class="ball-info">
-            <div class="pattern-line"><span class="muted">Pattern:</span> <strong id="game-pattern"></strong></div>
-            <div class="pattern-preview small" id="game-preview"></div>
+            <div class="muted small-text">Last number</div>
+            <div id="last-by" class="last-by">–</div>
+            <div class="pattern-line"><span class="muted">Goal:</span> <strong id="game-goal"></strong></div>
           </div>
         </div>
         <div class="recent">
-          <span class="muted">Recent</span>
-          <div id="recent" class="recent-balls"></div>
+          <div id="turn-banner" class="turn-banner">…</div>
           <div class="countdown"><div id="countdown-bar"></div></div>
           <div id="call-status" class="muted small-text"></div>
-          <div id="host-controls" class="host-controls hidden">
-            <button id="btn-call" class="btn small">Call next ▶</button>
-            <button id="btn-pause" class="btn small ghost">Pause</button>
-            <select id="sel-speed" title="Calling speed">
-              <option value="0">Manual</option>
-              <option value="4">4s</option>
-              <option value="6">6s</option>
-              <option value="8">8s</option>
-              <option value="12">12s</option>
-            </select>
-          </div>
+          <span class="muted small-text">Recent</span>
+          <div id="recent" class="recent-balls"></div>
         </div>
       </div>
 

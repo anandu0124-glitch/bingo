@@ -1,8 +1,10 @@
 'use strict';
 /**
- * Multiplayer 75-ball Bingo server.
- * - Serves the static client from ./public
- * - Runs all game logic over WebSockets (server is authoritative: cards, draws, verification)
+ * Multiplayer turn-based Bingo (numbers 1-25).
+ * - Every player has a 5x5 card containing 1-25 in a random order.
+ * - Players take turns: on your turn you call ONE number, everybody daubs it.
+ * - First to complete the required number of lines (default 5 = B-I-N-G-O) and shout BINGO wins.
+ * The server is authoritative: cards, turns, number validation and claim verification.
  */
 const http = require('http');
 const fs = require('fs');
@@ -13,27 +15,18 @@ const { WebSocketServer } = require('ws');
 const PORT = process.env.PORT || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-const MAX_PLAYERS_PER_ROOM = 40;
+const MAX_NUMBER = 25;
+const MAX_PLAYERS_PER_ROOM = 12;
 const MAX_ROOMS = 500;
 const MAX_CARDS = 4;
 const CLAIM_GRACE_MS = 3000; // window in which simultaneous Bingos count as a tie
-const VALID_INTERVALS = [0, 4, 6, 8, 12]; // 0 = host calls manually
+const VALID_TURN_TIMES = [15, 30, 60];
+const DISCONNECTED_TURN_MS = 5000; // a missing caller gets skipped quickly
 
-// ---------------------------------------------------------------- patterns
+// ---------------------------------------------------------------- lines
 const rows = [0, 1, 2, 3, 4].map((r) => [0, 1, 2, 3, 4].map((c) => r * 5 + c));
 const cols = [0, 1, 2, 3, 4].map((c) => [0, 1, 2, 3, 4].map((r) => r * 5 + c));
-const diag1 = [0, 6, 12, 18, 24];
-const diag2 = [4, 8, 12, 16, 20];
-const all25 = [...Array(25).keys()];
-
-const PATTERNS = {
-  line: { name: 'Any line', sets: [...rows, ...cols, diag1, diag2] },
-  corners: { name: 'Four corners', sets: [[0, 4, 20, 24]] },
-  x: { name: 'X', sets: [[...new Set([...diag1, ...diag2])]] },
-  plus: { name: 'Plus (+)', sets: [[2, 7, 12, 17, 22, 10, 11, 13, 14]] },
-  frame: { name: 'Picture frame', sets: [all25.filter((i) => i < 5 || i > 19 || i % 5 === 0 || i % 5 === 4)] },
-  blackout: { name: 'Blackout (full card)', sets: [all25] },
-};
+const LINE_SETS = [...rows, ...cols, [0, 6, 12, 18, 24], [4, 8, 12, 16, 20]];
 
 // ---------------------------------------------------------------- helpers
 function shuffle(arr) {
@@ -44,15 +37,9 @@ function shuffle(arr) {
   return arr;
 }
 
-/** 25 numbers, row-major. Index 12 is the FREE space (0). */
+/** 25 cells, row-major, containing 1..25 exactly once. */
 function makeCard() {
-  const columns = [0, 1, 2, 3, 4].map((c) => {
-    const pool = Array.from({ length: 15 }, (_, i) => c * 15 + i + 1);
-    return shuffle(pool).slice(0, 5);
-  });
-  const card = [];
-  for (let r = 0; r < 5; r++) for (let c = 0; c < 5; c++) card.push(r === 2 && c === 2 ? 0 : columns[c][r]);
-  return card;
+  return shuffle(Array.from({ length: MAX_NUMBER }, (_, i) => i + 1));
 }
 
 function cleanName(raw) {
@@ -76,19 +63,20 @@ function createRoom() {
   const room = {
     code: newRoomCode(),
     players: new Map(),
+    order: [], // turn order (player ids)
     hostId: null,
     phase: 'lobby', // lobby | playing | ended
-    pattern: 'line',
-    interval: 8,
-    paused: false,
+    lines: 5, // lines needed to win
+    turnTime: 30,
+    currentId: null, // whose turn it is to call
+    turnEndsAt: 0,
     claiming: false,
-    bag: [],
     called: [],
     calledSet: new Set(),
+    lastBy: null,
     winners: [],
     timer: null,
     claimTimer: null,
-    nextCallAt: 0,
     emptySince: null,
   };
   rooms.set(room.code, room);
@@ -112,31 +100,19 @@ function addPlayer(room, name, ws) {
     lastBadClaim: 0,
   };
   room.players.set(p.id, p);
+  room.order.push(p.id);
   if (!room.hostId) room.hostId = p.id;
   return p;
 }
 
-function isFilled(p, card, i) {
-  return i === 12 || p.marks.has(card[i]);
+function linesDone(p, card) {
+  let n = 0;
+  for (const set of LINE_SETS) if (set.every((i) => p.marks.has(card[i]))) n++;
+  return n;
 }
 
-function playerHasBingo(room, p) {
-  const sets = PATTERNS[room.pattern].sets;
-  return p.cards.findIndex((card) => sets.some((set) => set.every((i) => isFilled(p, card, i)))) ;
-}
-
-/** Fewest squares still needed on any of the player's cards. */
-function squaresAway(room, p) {
-  const sets = PATTERNS[room.pattern].sets;
-  let best = 25;
-  for (const card of p.cards) {
-    for (const set of sets) {
-      let missing = 0;
-      for (const i of set) if (!isFilled(p, card, i)) missing++;
-      if (missing < best) best = missing;
-    }
-  }
-  return best;
+function bestLines(p) {
+  return Math.max(...p.cards.map((c) => linesDone(p, c)));
 }
 
 function send(ws, obj) {
@@ -148,21 +124,25 @@ function broadcast(room) {
     type: 'state',
     code: room.code,
     phase: room.phase,
-    pattern: room.pattern,
-    interval: room.interval,
-    paused: room.paused,
+    lines: room.lines,
+    turnTime: room.turnTime,
+    currentId: room.currentId,
+    turnLeft: room.turnEndsAt ? Math.max(0, room.turnEndsAt - Date.now()) : 0,
     claiming: room.claiming,
     hostId: room.hostId,
     called: room.called,
+    lastBy: room.lastBy,
     winners: room.winners,
-    nextCallIn: room.nextCallAt ? Math.max(0, room.nextCallAt - Date.now()) : 0,
-    players: [...room.players.values()].map((p) => ({
-      id: p.id,
-      name: p.name,
-      connected: p.connected,
-      cards: p.cards.length,
-      away: room.phase === 'lobby' ? null : squaresAway(room, p),
-    })),
+    players: room.order.map((id) => {
+      const p = room.players.get(id);
+      return {
+        id: p.id,
+        name: p.name,
+        connected: p.connected,
+        cards: p.cards.length,
+        done: room.phase === 'lobby' ? null : Math.min(bestLines(p), room.lines),
+      };
+    }),
   };
   for (const p of room.players.values()) {
     if (!p.connected) continue;
@@ -178,43 +158,67 @@ function clearTimers(room) {
   clearTimeout(room.timer);
   clearTimeout(room.claimTimer);
   room.timer = room.claimTimer = null;
-  room.nextCallAt = 0;
+  room.turnEndsAt = 0;
 }
 
-function schedule(room, delayMs) {
+// ---- turns
+function beginTurn(room, ms) {
   clearTimeout(room.timer);
   room.timer = null;
-  room.nextCallAt = 0;
-  if (room.phase !== 'playing' || room.paused || room.claiming || !room.interval) return;
-  const wait = delayMs ?? room.interval * 1000;
-  room.nextCallAt = Date.now() + wait;
-  room.timer = setTimeout(() => callNext(room), wait);
+  room.turnEndsAt = 0;
+  if (room.phase !== 'playing' || room.claiming || !room.currentId) return;
+  const wait = ms ?? room.turnTime * 1000;
+  room.turnEndsAt = Date.now() + wait;
+  room.timer = setTimeout(() => autoCall(room), wait);
 }
 
-function callNext(room) {
-  if (room.phase !== 'playing' || room.claiming) return;
-  const n = room.bag.pop();
-  if (!n) {
-    finishRound(room, []);
-    return;
+function advanceTurn(room) {
+  const n = room.order.length;
+  if (!n) return;
+  const start = Math.max(0, room.order.indexOf(room.currentId));
+  let next = null;
+  for (let k = 1; k <= n; k++) {
+    const id = room.order[(start + k) % n];
+    if (room.players.get(id).connected) { next = id; break; }
   }
-  room.called.push(n);
-  room.calledSet.add(n);
-  schedule(room);
+  room.currentId = next || room.order[(start + 1) % n];
+  const cur = room.players.get(room.currentId);
+  beginTurn(room, cur && !cur.connected ? DISCONNECTED_TURN_MS : undefined);
+}
+
+function performCall(room, p, num) {
+  room.called.push(num);
+  room.calledSet.add(num);
+  room.lastBy = p.name;
+  p.marks.add(num); // the caller obviously daubs their own pick
+  advanceTurn(room);
   broadcast(room);
+}
+
+/** Turn timer expired (or caller is gone): pick a random remaining number for them. */
+function autoCall(room) {
+  if (room.phase !== 'playing' || room.claiming) return;
+  const left = [];
+  for (let n = 1; n <= MAX_NUMBER; n++) if (!room.calledSet.has(n)) left.push(n);
+  if (!left.length) return finishRound(room, []);
+  const p = room.players.get(room.currentId);
+  if (!p) return advanceTurn(room);
+  event(room, `${p.name} ran out of time — a random number was picked`, 'info');
+  performCall(room, p, left[crypto.randomInt(left.length)]);
 }
 
 function startRound(room) {
   clearTimers(room);
-  room.bag = shuffle(Array.from({ length: 75 }, (_, i) => i + 1));
   room.called = [];
   room.calledSet = new Set();
+  room.lastBy = null;
   room.winners = [];
-  room.paused = false;
   room.claiming = false;
   room.phase = 'playing';
   for (const p of room.players.values()) p.marks = new Set();
-  schedule(room, 3000);
+  const live = room.order.filter((id) => room.players.get(id).connected);
+  room.currentId = live[crypto.randomInt(live.length)] || room.order[0];
+  beginTurn(room);
   broadcast(room);
 }
 
@@ -224,7 +228,7 @@ function finishRound(room, winners) {
   room.phase = 'ended';
   room.winners = winners;
   if (winners.length) event(room, `🎉 ${winners.map((w) => w.name).join(' & ')} won!`, 'win');
-  else event(room, 'All 75 numbers were called — no winner.', 'info');
+  else event(room, 'All 25 numbers were called — no winner.', 'info');
   broadcast(room);
 }
 
@@ -235,7 +239,8 @@ function backToLobby(room) {
   room.calledSet = new Set();
   room.winners = [];
   room.claiming = false;
-  room.paused = false;
+  room.currentId = null;
+  room.lastBy = null;
   for (const p of room.players.values()) {
     p.marks = new Set();
     p.cards = Array.from({ length: p.cardCount }, makeCard);
@@ -245,12 +250,12 @@ function backToLobby(room) {
 
 function handleClaim(room, p) {
   if (room.phase !== 'playing') return;
-  const cardIdx = playerHasBingo(room, p);
+  const cardIdx = p.cards.findIndex((c) => linesDone(p, c) >= room.lines);
   if (cardIdx === -1) {
     const now = Date.now();
     if (now - p.lastBadClaim < 3000) return;
     p.lastBadClaim = now;
-    send(p.ws, { type: 'event', text: 'Not a valid Bingo yet — keep daubing!', kind: 'bad' });
+    send(p.ws, { type: 'event', text: `Not yet — you need ${room.lines} complete line${room.lines > 1 ? 's' : ''}.`, kind: 'bad' });
     event(room, `${p.name} called a false Bingo 😬`, 'info');
     return;
   }
@@ -259,7 +264,7 @@ function handleClaim(room, p) {
   if (!room.claiming) {
     room.claiming = true;
     clearTimeout(room.timer);
-    room.nextCallAt = 0;
+    room.turnEndsAt = 0;
     event(room, `🔔 ${p.name} shouts BINGO! Verifying…`, 'claim');
     room.claimTimer = setTimeout(() => finishRound(room, room.winners), CLAIM_GRACE_MS);
   }
@@ -269,6 +274,7 @@ function handleClaim(room, p) {
 // ---------------------------------------------------------------- message handling
 function handleMessage(ws, msg) {
   const ctx = ws.ctx;
+  const joined = (room, p) => send(ws, { type: 'joined', code: room.code, token: p.token, id: p.id, lineSets: LINE_SETS, max: MAX_NUMBER });
 
   if (msg.type === 'create') {
     if (ctx.room) return;
@@ -277,7 +283,7 @@ function handleMessage(ws, msg) {
     const p = addPlayer(room, cleanName(msg.name), ws);
     ctx.room = room;
     ctx.player = p;
-    send(ws, { type: 'joined', code: room.code, token: p.token, id: p.id, patterns: PATTERNS });
+    joined(room, p);
     return broadcast(room);
   }
 
@@ -301,7 +307,7 @@ function handleMessage(ws, msg) {
     room.emptySince = null;
     ctx.room = room;
     ctx.player = p;
-    send(ws, { type: 'joined', code: room.code, token: p.token, id: p.id, patterns: PATTERNS });
+    joined(room, p);
     return broadcast(room);
   }
 
@@ -319,32 +325,28 @@ function handleMessage(ws, msg) {
     }
     case 'settings': {
       if (!isHost) return;
-      if (room.phase === 'lobby' && PATTERNS[msg.pattern]) room.pattern = msg.pattern;
-      if (VALID_INTERVALS.includes(msg.interval)) {
-        room.interval = msg.interval;
-        if (room.phase === 'playing') schedule(room);
+      if (room.phase === 'lobby') {
+        const l = parseInt(msg.lines, 10);
+        if (l >= 1 && l <= 5) room.lines = l;
       }
+      if (VALID_TURN_TIMES.includes(msg.turnTime)) room.turnTime = msg.turnTime;
       return broadcast(room);
     }
     case 'start':
       if (isHost && room.phase === 'lobby') startRound(room);
       return;
-    case 'callNext':
-      if (isHost && room.phase === 'playing' && !room.claiming) callNext(room);
-      return;
-    case 'pause':
-      if (isHost && room.phase === 'playing' && room.interval) {
-        room.paused = !!msg.on;
-        schedule(room);
-        broadcast(room);
-      }
-      return;
+    case 'call': {
+      if (room.phase !== 'playing' || room.claiming || room.currentId !== p.id) return;
+      const n = parseInt(msg.num, 10);
+      if (!(n >= 1 && n <= MAX_NUMBER) || room.calledSet.has(n)) return;
+      return performCall(room, p, n);
+    }
     case 'again':
       if (isHost && room.phase === 'ended') backToLobby(room);
       return;
     case 'mark': {
       if (room.phase === 'lobby') return;
-      const nums = Array.isArray(msg.nums) ? msg.nums.slice(0, 75) : [msg.num];
+      const nums = Array.isArray(msg.nums) ? msg.nums.slice(0, MAX_NUMBER) : [msg.num];
       for (const raw of nums) {
         const n = parseInt(raw, 10);
         if (!room.calledSet.has(n)) continue; // can only daub numbers that were really called
@@ -362,7 +364,10 @@ function handleMessage(ws, msg) {
 }
 
 function removePlayer(room, p) {
+  const idx = room.order.indexOf(p.id);
+  const wasCurrent = room.currentId === p.id;
   room.players.delete(p.id);
+  if (idx !== -1) room.order.splice(idx, 1);
   if (p.ws && p.ws.ctx) p.ws.ctx = { room: null, player: null };
   if (room.hostId === p.id) {
     const next = [...room.players.values()].find((x) => x.connected);
@@ -371,9 +376,13 @@ function removePlayer(room, p) {
   if (!room.players.size) {
     clearTimers(room);
     rooms.delete(room.code);
-  } else {
-    broadcast(room);
+    return;
   }
+  if (wasCurrent && room.phase === 'playing') {
+    room.currentId = room.order[idx % room.order.length];
+    beginTurn(room);
+  }
+  broadcast(room);
 }
 
 // ---------------------------------------------------------------- HTTP (static files)
@@ -388,7 +397,8 @@ const MIME = {
 };
 
 const server = http.createServer((req, res) => {
-  const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  let urlPath;
+  try { urlPath = decodeURIComponent((req.url || '/').split('?')[0]); } catch (_) { res.writeHead(400); return res.end(); }
   if (urlPath === '/healthz') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     return res.end('ok');
@@ -438,14 +448,18 @@ wss.on('connection', (ws) => {
     if (!room || !p || p.ws !== ws) return;
     p.connected = false;
     p.disconnectedAt = Date.now();
+    // If the caller vanished mid-turn, don't make everyone wait for the full timer.
+    if (room.phase === 'playing' && !room.claiming && room.currentId === p.id
+        && room.turnEndsAt - Date.now() > DISCONNECTED_TURN_MS) {
+      beginTurn(room, DISCONNECTED_TURN_MS);
+    }
     broadcast(room);
   });
 });
 
-// Heartbeat + rate-limit refill (also keeps idle connections alive through proxies)
+// Heartbeat (keeps idle connections alive through proxies) + rate-limit refill
 setInterval(() => {
   for (const ws of wss.clients) {
-    ws.tokens = 60;
     if (!ws.isAlive) { ws.terminate(); continue; }
     ws.isAlive = false;
     ws.ping();

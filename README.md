@@ -1,4 +1,4 @@
-# Bingo Night – real-time multiplayer 75-ball bingo
+# Bingo Night – turn-based multiplayer bingo (numbers 1–25)
 
 Node.js + WebSockets, no database, no build step.
 
@@ -11,12 +11,12 @@ npm start          # http://localhost:3000
 
 Open it in two browser tabs (or two devices on the same Wi-Fi: `http://<your-LAN-IP>:3000`).
 
-## Features
-- Create a room -> share the 4-letter code or invite link
-- Patterns: any line, four corners, X, plus, picture frame, blackout
-- Auto-calling (4/6/8/12 s) or manual calling by the host, pause/resume
-- 1-4 cards per player, server-verified Bingo claims, ties split the win
-- Reconnect after refresh / lost connection, host hand-over, voice announcer, auto-daub
+## How it plays
+- Every card is a 5x5 grid holding the numbers **1-25** in random order.
+- Players take **turns**: on your turn you call **one** number (tap it on your card or the call board). A random number is picked for you if the turn timer (15/30/60 s) runs out.
+- Everyone daubs the called number (or uses auto-daub). Each completed line (row, column, diagonal) lights a letter of B-I-N-G-O.
+- First to complete the chosen number of lines (1-5, default 5) and press **BINGO!** wins. The server verifies claims; simultaneous claims tie.
+- Rooms with a 4-letter code / invite link, 1-4 cards per player, reconnect after refresh, host hand-over, voice announcer.
 
 ## Deploy free on Render
 1. Push this folder to a GitHub repo.
