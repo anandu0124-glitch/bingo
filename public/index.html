@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#1b1446" />
+  <title>Bingo Night – Multiplayer Bingo</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='48' fill='%23ff4d6d'/><text x='50' y='66' font-size='46' text-anchor='middle' fill='white' font-family='Arial' font-weight='700'>B</text></svg>" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="toasts" aria-live="polite"></div>
+  <div id="conn" class="conn hidden">Reconnecting…</div>
+
+  <!-- HOME -->
+  <main id="home" class="screen">
+    <div class="logo"><span>B</span><span>I</span><span>N</span><span>G</span><span>O</span></div>
+    <p class="tagline">Real-time multiplayer bingo. Play with friends, anywhere.</p>
+
+    <div class="panel home-panel">
+      <label for="name">Your name</label>
+      <input id="name" maxlength="16" placeholder="e.g. Alex" autocomplete="nickname" />
+
+      <button id="btn-create" class="btn primary big">Create a room</button>
+
+      <div class="or"><span>or join a friend</span></div>
+
+      <div class="join-row">
+        <input id="code" maxlength="4" placeholder="CODE" autocapitalize="characters" autocomplete="off" />
+        <button id="btn-join" class="btn secondary">Join</button>
+      </div>
+      <p id="home-error" class="error"></p>
+    </div>
+
+    <details class="panel how">
+      <summary>How to play</summary>
+      <ul>
+        <li>Everyone gets a 5×5 card. Columns: <b>B</b> 1–15, <b>I</b> 16–30, <b>N</b> 31–45, <b>G</b> 46–60, <b>O</b> 61–75. The centre is a free space.</li>
+        <li>Numbers are drawn at random. Tap a number on your card to daub it (or turn on auto-daub).</li>
+        <li>Complete the announced pattern first, then hit <b>BINGO!</b></li>
+        <li>The server verifies your card. A false call gets a short cooldown. Bingos on the same call are a tie.</li>
+      </ul>
+    </details>
+  </main>
+
+  <!-- ROOM -->
+  <div id="room" class="screen hidden">
+    <header class="topbar">
+      <div class="room-id">
+        <span class="muted">Room</span>
+        <strong id="room-code">----</strong>
+        <button id="btn-share" class="btn small">Copy invite link</button>
+      </div>
+      <div class="top-actions">
+        <label class="toggle" title="Read out called numbers"><input type="checkbox" id="opt-voice" /><span>🔊 Voice</span></label>
+        <label class="toggle" title="Automatically daub called numbers"><input type="checkbox" id="opt-auto" /><span>✨ Auto-daub</span></label>
+        <button id="btn-leave" class="btn small ghost">Leave</button>
+      </div>
+    </header>
+
+    <!-- LOBBY -->
+    <section id="lobby" class="lobby hidden">
+      <div class="panel">
+        <h2>Game settings</h2>
+        <div class="row">
+          <label for="sel-pattern">Winning pattern</label>
+          <select id="sel-pattern"></select>
+        </div>
+        <div class="pattern-preview" id="lobby-preview"></div>
+        <div class="row">
+          <label for="sel-interval">Calling speed</label>
+          <select id="sel-interval">
+            <option value="0">Manual (host taps)</option>
+            <option value="4">Fast – every 4s</option>
+            <option value="6">Normal – every 6s</option>
+            <option value="8">Relaxed – every 8s</option>
+            <option value="12">Slow – every 12s</option>
+          </select>
+        </div>
+        <div class="row">
+          <label for="sel-cards">Your cards</label>
+          <select id="sel-cards">
+            <option value="1">1 card</option>
+            <option value="2">2 cards</option>
+            <option value="3">3 cards</option>
+            <option value="4">4 cards</option>
+          </select>
+        </div>
+        <button id="btn-start" class="btn primary big">Start game</button>
+        <p id="lobby-note" class="muted center"></p>
+      </div>
+      <div class="panel">
+        <h2>Players <span id="lobby-count" class="muted"></span></h2>
+        <ul id="lobby-players" class="players"></ul>
+        <p class="muted small-text">Share the room code <b id="lobby-code"></b> or copy the invite link.</p>
+      </div>
+      <div class="panel lobby-preview-cards">
+        <h2>Your card<span id="lobby-card-s"></span></h2>
+        <div id="lobby-cards" class="cards"></div>
+      </div>
+    </section>
+
+    <!-- GAME -->
+    <section id="game" class="game hidden">
+      <div class="game-top panel">
+        <div class="ball-wrap">
+          <div id="ball" class="ball idle"><small></small><b>–</b></div>
+          <div class="ball-info">
+            <div class="pattern-line"><span class="muted">Pattern:</span> <strong id="game-pattern"></strong></div>
+            <div class="pattern-preview small" id="game-preview"></div>
+          </div>
+        </div>
+        <div class="recent">
+          <span class="muted">Recent</span>
+          <div id="recent" class="recent-balls"></div>
+          <div class="countdown"><div id="countdown-bar"></div></div>
+          <div id="call-status" class="muted small-text"></div>
+          <div id="host-controls" class="host-controls hidden">
+            <button id="btn-call" class="btn small">Call next ▶</button>
+            <button id="btn-pause" class="btn small ghost">Pause</button>
+            <select id="sel-speed" title="Calling speed">
+              <option value="0">Manual</option>
+              <option value="4">4s</option>
+              <option value="6">6s</option>
+              <option value="8">8s</option>
+              <option value="12">12s</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="game-main">
+        <div class="my-cards">
+          <div id="cards" class="cards"></div>
+          <button id="btn-bingo" class="bingo-btn">BINGO!</button>
+        </div>
+        <aside class="side">
+          <div class="panel">
+            <h3>Call board <span id="called-count" class="muted"></span></h3>
+            <div id="board" class="board"></div>
+          </div>
+          <div class="panel">
+            <h3>Players</h3>
+            <ul id="game-players" class="players"></ul>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- WINNER OVERLAY -->
+    <div id="end" class="overlay hidden">
+      <div class="panel end-card">
+        <h2 id="end-title">Bingo!</h2>
+        <p id="end-sub" class="muted"></p>
+        <div id="end-cards" class="end-cards"></div>
+        <div class="end-actions">
+          <button id="btn-again" class="btn primary">Play again</button>
+          <button id="btn-close-end" class="btn ghost">View board</button>
+        </div>
+        <p id="end-note" class="muted small-text"></p>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
